@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gone Fishing!</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            cursor: default;
+            user-select: none;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            color: #fff;
+            font-size: 18px;
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.7);
+        }
+
+        #ui div { margin-bottom: 6px; }
+
+        #catch-popup {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) scale(0);
+            background: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 30px 50px;
+            border-radius: 16px;
+            text-align: center;
+            transition: transform 0.3s ease;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #catch-popup.show {
+            transform: translate(-50%, -50%) scale(1);
+        }
+
+        #catch-popup .fish-name {
+            font-size: 28px;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+
+        #catch-popup .fish-emoji {
+            font-size: 64px;
+            margin-bottom: 10px;
+        }
+
+        #catch-popup .fish-points {
+            font-size: 20px;
+            color: #ffd700;
+        }
+
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #fff;
+            font-size: 16px;
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.7);
+            text-align: center;
+            opacity: 0.9;
+        }
+
+        #inventory-panel {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            background: rgba(0,0,0,0.6);
+            border-radius: 12px;
+            padding: 12px 16px;
+            color: #fff;
+            min-width: 180px;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        #inventory-panel h3 {
+            margin-bottom: 8px;
+            font-size: 16px;
+            border-bottom: 1px solid rgba(255,255,255,0.3);
+            padding-bottom: 4px;
+        }
+
+        .inv-item {
+            font-size: 14px;
+            padding: 2px 0;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="game"></canvas>
+
+    <div id="ui">
+        <div id="score-display">Score: 0</div>
+        <div id="level-display">Level: 1</div>
+        <div id="state-display">Click water to cast!</div>
+    </div>
+
+    <div id="inventory-panel">
+        <h3>Caught Fish</h3>
+        <div id="inventory-list"><em style="opacity:0.5;font-size:13px;">Nothing yet...</em></div>
+    </div>
+
+    <div id="catch-popup">
+        <div class="fish-emoji" id="popup-emoji"></div>
+        <div class="fish-name" id="popup-name"></div>
+        <div class="fish-points" id="popup-points"></div>
+    </div>
+
+    <div id="instructions">Click on the water to cast your line. When you see a bite, click to reel in!</div>
+
+    <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    // Responsive canvas
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // ── Game constants ──
+    const WATER_LINE_RATIO = 0.38;
+    const DOCK_WIDTH = 220;
+    const DOCK_HEIGHT = 180;
+
+    // ── Fish catalog ──
+    const FISH_TYPES = [
+        { name: 'Sardine',      emoji: '\u{1F41F}', points: 10,  speed: 2.5, size: 18, color: '#a8d8ea', minDepth: 0.05, maxDepth: 0.35, rarity: 0.35 },
+        { name: 'Trout',        emoji: '\u{1F41F}', points: 25,  speed: 2.0, size: 26, color: '#88c999', minDepth: 0.10, maxDepth: 0.50, rarity: 0.25 },
+        { name: 'Bass',         emoji: '\u{1F41F}', points: 40,  speed: 1.8, size: 32, color: '#6b8e6b', minDepth: 0.15, maxDepth: 0.60, rarity: 0.15 },
+        { name: 'Salmon',       emoji: '\u{1F41F}', points: 60,  speed: 2.8, size: 30, color: '#e8907a', minDepth: 0.10, maxDepth: 0.55, rarity: 0.10 },
+        { name: 'Tuna',         emoji: '\u{1F41F}', points: 100, speed: 3.2, size: 38, color: '#4a7aa7', minDepth: 0.25, maxDepth: 0.70, rarity: 0.06 },
+        { name: 'Swordfish',    emoji: '\u{1F41F}', points: 150, speed: 3.8, size: 44, color: '#7b68a8', minDepth: 0.35, maxDepth: 0.80, rarity: 0.04 },
+        { name: 'Golden Fish',  emoji: '\u{2B50}',  points: 300, speed: 4.0, size: 28, color: '#ffd700', minDepth: 0.40, maxDepth: 0.90, rarity: 0.01 },
+        { name: 'Old Boot',     emoji: '\u{1F462}', points: -5,  speed: 0.3, size: 24, color: '#8b7355', minDepth: 0.60, maxDepth: 0.95, rarity: 0.04 },
+    ];
+
+    // ── Game state ──
+    let score = 0;
+    let level = 1;
+    let state = 'idle'; // idle, casting, waiting, bite, reeling, caught, missed
+    let castX = 0, castY = 0;
+    let hookX = 0, hookY = 0;
+    let hookTargetY = 0;
+    let bobTimer = 0;
+    let biteTimer = 0;
+    let biteWindow = 0;
+    let reelProgress = 0;
+    let caughtFish = null;
+    let popupTimer = 0;
+    let missedTimer = 0;
+    let particles = [];
+    let ripples = [];
+    let inventory = {};
+    let fishInWater = [];
+    let rodTipX = 0, rodTipY = 0;
+    let clouds = [];
+    let bubbles = [];
+    let lineWave = 0;
+
+    // ── Clouds ──
+    for (let i = 0; i < 6; i++) {
+        clouds.push({
+            x: Math.random() * canvas.width * 1.5 - canvas.width * 0.25,
+            y: 20 + Math.random() * (canvas.height * WATER_LINE_RATIO * 0.5),
+            w: 80 + Math.random() * 120,
+            speed: 0.15 + Math.random() * 0.25,
+            opacity: 0.4 + Math.random() * 0.3,
+        });
+    }
+
+    // ── Spawn fish ──
+    function spawnFish() {
+        const waterTop = canvas.height * WATER_LINE_RATIO;
+        const waterH = canvas.height - waterTop;
+        const type = pickFishType();
+        const minY = waterTop + waterH * type.minDepth;
+        const maxY = waterTop + waterH * type.maxDepth;
+        const goingRight = Math.random() > 0.5;
+        return {
+            type,
+            x: goingRight ? -type.size * 2 : canvas.width + type.size * 2,
+            y: minY + Math.random() * (maxY - minY),
+            dir: goingRight ? 1 : -1,
+            speed: type.speed * (0.8 + Math.random() * 0.4),
+            wobble: Math.random() * Math.PI * 2,
+            wobbleSpeed: 1.5 + Math.random(),
+        };
+    }
+
+    function pickFishType() {
+        const r = Math.random();
+        let cumulative = 0;
+        for (const ft of FISH_TYPES) {
+            cumulative += ft.rarity;
+            if (r <= cumulative) return ft;
+        }
+        return FISH_TYPES[0];
+    }
+
+    // Initial fish
+    for (let i = 0; i < 12; i++) {
+        const f = spawnFish();
+        f.x = Math.random() * canvas.width;
+        fishInWater.push(f);
+    }
+
+    // ── Drawing helpers ──
+    function drawSky() {
+        const waterY = canvas.height * WATER_LINE_RATIO;
+        const grad = ctx.createLinearGradient(0, 0, 0, waterY);
+        grad.addColorStop(0, '#1a1a4e');
+        grad.addColorStop(0.4, '#2d4a7a');
+        grad.addColorStop(0.7, '#e8956b');
+        grad.addColorStop(1, '#f5c76b');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, waterY);
+
+        // Sun
+        const sunX = canvas.width * 0.75;
+        const sunY = waterY * 0.55;
+        const sunGrad = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 80);
+        sunGrad.addColorStop(0, 'rgba(255,220,100,1)');
+        sunGrad.addColorStop(0.5, 'rgba(255,180,60,0.4)');
+        sunGrad.addColorStop(1, 'rgba(255,150,50,0)');
+        ctx.fillStyle = sunGrad;
+        ctx.beginPath();
+        ctx.arc(sunX, sunY, 80, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe4a0';
+        ctx.beginPath();
+        ctx.arc(sunX, sunY, 28, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    function drawClouds() {
+        for (const c of clouds) {
+            ctx.fillStyle = `rgba(255,255,255,${c.opacity})`;
+            ctx.beginPath();
+            ctx.ellipse(c.x, c.y, c.w * 0.5, 20, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(c.x - c.w * 0.2, c.y - 10, c.w * 0.3, 16, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(c.x + c.w * 0.2, c.y - 6, c.w * 0.25, 14, 0, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawWater() {
+        const waterY = canvas.height * WATER_LINE_RATIO;
+        const grad = ctx.createLinearGradient(0, waterY, 0, canvas.height);
+        grad.addColorStop(0, '#1a6b8a');
+        grad.addColorStop(0.3, '#145a75');
+        grad.addColorStop(0.7, '#0d3d5c');
+        grad.addColorStop(1, '#061f30');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, waterY, canvas.width, canvas.height - waterY);
+
+        // Waves
+        ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+        ctx.lineWidth = 2;
+        for (let w = 0; w < 3; w++) {
+            ctx.beginPath();
+            for (let x = 0; x <= canvas.width; x += 5) {
+                const y = waterY + w * 12 + Math.sin(x * 0.015 + lineWave + w * 1.5) * 4;
+                if (x === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+    }
+
+    function drawDock() {
+        const waterY = canvas.height * WATER_LINE_RATIO;
+        const dockX = 30;
+        const dockY = waterY - 20;
+
+        // Posts
+        ctx.fillStyle = '#5a3a1a';
+        ctx.fillRect(dockX + 20, dockY, 12, 60);
+        ctx.fillRect(dockX + DOCK_WIDTH - 32, dockY, 12, 60);
+        ctx.fillRect(dockX + DOCK_WIDTH / 2 - 6, dockY, 12, 55);
+
+        // Planks
+        for (let i = 0; i < 5; i++) {
+            const shade = i % 2 === 0 ? '#8b6914' : '#9a7b2e';
+            ctx.fillStyle = shade;
+            ctx.fillRect(dockX, dockY - 8 + i * 6 - 20, DOCK_WIDTH, 5);
+        }
+
+        // Rod holder / fisher
+        const fisherX = dockX + DOCK_WIDTH - 50;
+        const fisherY = dockY - 45;
+
+        // Body
+        ctx.fillStyle = '#d44';
+        ctx.fillRect(fisherX - 8, fisherY + 5, 16, 20);
+
+        // Head
+        ctx.fillStyle = '#f5c9a0';
+        ctx.beginPath();
+        ctx.arc(fisherX, fisherY, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Hat
+        ctx.fillStyle = '#3a6b35';
+        ctx.fillRect(fisherX - 14, fisherY - 14, 28, 6);
+        ctx.fillRect(fisherX - 8, fisherY - 20, 16, 8);
+
+        // Legs
+        ctx.fillStyle = '#3a5a8c';
+        ctx.fillRect(fisherX - 7, fisherY + 25, 6, 16);
+        ctx.fillRect(fisherX + 1, fisherY + 25, 6, 16);
+
+        // Rod
+        rodTipX = fisherX + 80;
+        rodTipY = fisherY - 40;
+        ctx.strokeStyle = '#4a3520';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(fisherX + 5, fisherY + 10);
+        ctx.quadraticCurveTo(fisherX + 50, fisherY - 50, rodTipX, rodTipY);
+        ctx.stroke();
+
+        // Rod tip dot
+        ctx.fillStyle = '#f00';
+        ctx.beginPath();
+        ctx.arc(rodTipX, rodTipY, 3, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    function drawFishingLine() {
+        if (state === 'idle') return;
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(rodTipX, rodTipY);
+
+        if (state === 'casting') {
+            ctx.lineTo(hookX, hookY);
+        } else {
+            const midX = (rodTipX + hookX) / 2;
+            const sag = 20 + (hookY - rodTipY) * 0.05;
+            ctx.quadraticCurveTo(midX, rodTipY + sag, hookX, hookY);
+        }
+        ctx.stroke();
+
+        // Bobber
+        if (state !== 'casting' && state !== 'caught') {
+            const bobberY = canvas.height * WATER_LINE_RATIO + (state === 'bite' ? Math.sin(bobTimer * 15) * 6 : Math.sin(bobTimer * 2) * 2);
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(hookX, bobberY - 6, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#f00';
+            ctx.beginPath();
+            ctx.arc(hookX, bobberY - 12, 5, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Hook at bottom
+        if (state === 'waiting' || state === 'bite') {
+            ctx.strokeStyle = '#ccc';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(hookX, hookY);
+            ctx.lineTo(hookX, hookY + 8);
+            ctx.arc(hookX + 4, hookY + 8, 4, Math.PI, 0, true);
+            ctx.stroke();
+        }
+    }
+
+    function drawFish(f) {
+        const s = f.type.size;
+        const wobbleY = Math.sin(f.wobble) * 3;
+        const x = f.x;
+        const y = f.y + wobbleY;
+
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(f.dir, 1);
+
+        // Body
+        ctx.fillStyle = f.type.color;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, s, s * 0.45, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Tail
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.8, 0);
+        ctx.lineTo(-s * 1.3, -s * 0.4);
+        ctx.lineTo(-s * 1.3, s * 0.4);
+        ctx.closePath();
+        ctx.fill();
+
+        // Eye
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(s * 0.5, -s * 0.1, s * 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(s * 0.55, -s * 0.1, s * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dorsal fin
+        ctx.fillStyle = f.type.color;
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(s * 0.1, -s * 0.4);
+        ctx.lineTo(-s * 0.2, -s * 0.75);
+        ctx.lineTo(-s * 0.5, -s * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        ctx.restore();
+
+        // Glow for Golden Fish
+        if (f.type.name === 'Golden Fish') {
+            ctx.save();
+            ctx.globalAlpha = 0.2 + Math.sin(f.wobble * 2) * 0.1;
+            const glow = ctx.createRadialGradient(x, y, 0, x, y, s * 2);
+            glow.addColorStop(0, 'rgba(255,215,0,0.4)');
+            glow.addColorStop(1, 'rgba(255,215,0,0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(x, y, s * 2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+
+    function drawRipples() {
+        for (const r of ripples) {
+            ctx.strokeStyle = `rgba(255,255,255,${r.opacity})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.ellipse(r.x, r.y, r.radius, r.radius * 0.3, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+    }
+
+    function drawParticles() {
+        for (const p of particles) {
+            ctx.fillStyle = `rgba(${p.r},${p.g},${p.b},${p.opacity})`;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawBubbles() {
+        ctx.fillStyle = 'rgba(255,255,255,0.15)';
+        for (const b of bubbles) {
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawReelMeter() {
+        if (state !== 'reeling') return;
+        const barW = 200;
+        const barH = 20;
+        const barX = (canvas.width - barW) / 2;
+        const barY = canvas.height * 0.15;
+
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(barX - 4, barY - 4, barW + 8, barH + 8);
+
+        ctx.fillStyle = '#333';
+        ctx.fillRect(barX, barY, barW, barH);
+
+        const fillW = barW * reelProgress;
+        const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+        grad.addColorStop(0, '#4CAF50');
+        grad.addColorStop(1, '#8BC34A');
+        ctx.fillStyle = grad;
+        ctx.fillRect(barX, barY, fillW, barH);
+
+        ctx.fillStyle = '#fff';
+        ctx.font = '13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Click rapidly to reel in!', canvas.width / 2, barY - 10);
+    }
+
+    // ── Particles & ripples ──
+    function addSplash(x, y, count) {
+        for (let i = 0; i < count; i++) {
+            particles.push({
+                x, y,
+                vx: (Math.random() - 0.5) * 6,
+                vy: -Math.random() * 6 - 2,
+                size: 2 + Math.random() * 3,
+                opacity: 1,
+                r: 100, g: 180, b: 230,
+                life: 0.8 + Math.random() * 0.4,
+            });
+        }
+        ripples.push({ x, y, radius: 5, opacity: 0.8 });
+    }
+
+    function addCatchParticles(x, y) {
+        for (let i = 0; i < 25; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = 2 + Math.random() * 5;
+            particles.push({
+                x, y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed - 3,
+                size: 2 + Math.random() * 4,
+                opacity: 1,
+                r: 255, g: 200 + Math.random() * 55 | 0, b: 50,
+                life: 1 + Math.random() * 0.5,
+            });
+        }
+    }
+
+    // ── State machine ──
+    function startCast(x, y) {
+        const waterY = canvas.height * WATER_LINE_RATIO;
+        if (y < waterY) return;
+        state = 'casting';
+        castX = x;
+        castY = y;
+        hookX = rodTipX;
+        hookY = rodTipY;
+        hookTargetY = waterY + 40 + Math.random() * (canvas.height - waterY - 80);
+    }
+
+    function onBite() {
+        state = 'bite';
+        biteWindow = 1.5 + Math.random();
+        bobTimer = 0;
+        document.getElementById('state-display').textContent = '!! BITE !! Click now!';
+        document.getElementById('state-display').style.color = '#ffd700';
+        addSplash(hookX, canvas.height * WATER_LINE_RATIO, 6);
+    }
+
+    function startReel() {
+        state = 'reeling';
+        reelProgress = 0;
+        // pick which fish is biting (closest to hook)
+        let closest = null;
+        let closestDist = Infinity;
+        for (const f of fishInWater) {
+            const d = Math.hypot(f.x - hookX, f.y - hookY);
+            if (d < closestDist) {
+                closestDist = d;
+                closest = f;
+            }
+        }
+        if (closest) {
+            caughtFish = closest;
+        } else {
+            caughtFish = { type: FISH_TYPES[0] };
+        }
+        document.getElementById('state-display').textContent = 'Reeling in...';
+        document.getElementById('state-display').style.color = '#8f8';
+    }
+
+    function completeCatch() {
+        state = 'caught';
+        popupTimer = 2.5;
+        const fish = caughtFish.type;
+        score += fish.points * level;
+        if (score < 0) score = 0;
+        document.getElementById('score-display').textContent = `Score: ${score}`;
+
+        // Level up
+        const newLevel = Math.floor(score / 200) + 1;
+        if (newLevel > level) {
+            level = newLevel;
+            document.getElementById('level-display').textContent = `Level: ${level}`;
+        }
+
+        // Inventory
+        inventory[fish.name] = (inventory[fish.name] || 0) + 1;
+        updateInventory();
+
+        // Remove caught fish from water
+        const idx = fishInWater.indexOf(caughtFish);
+        if (idx >= 0) fishInWater.splice(idx, 1);
+
+        // Popup
+        document.getElementById('popup-emoji').textContent = fish.emoji;
+        document.getElementById('popup-name').textContent = fish.name;
+        document.getElementById('popup-points').textContent = `+${fish.points * level} points`;
+        document.getElementById('catch-popup').classList.add('show');
+
+        addCatchParticles(hookX, canvas.height * WATER_LINE_RATIO);
+
+        document.getElementById('state-display').textContent = 'Nice catch!';
+        document.getElementById('state-display').style.color = '#ffd700';
+    }
+
+    function missedBite() {
+        state = 'missed';
+        missedTimer = 1.5;
+        document.getElementById('state-display').textContent = 'It got away...';
+        document.getElementById('state-display').style.color = '#f66';
+    }
+
+    function resetToIdle() {
+        state = 'idle';
+        document.getElementById('catch-popup').classList.remove('show');
+        document.getElementById('state-display').textContent = 'Click water to cast!';
+        document.getElementById('state-display').style.color = '#fff';
+        caughtFish = null;
+    }
+
+    function updateInventory() {
+        const list = document.getElementById('inventory-list');
+        if (Object.keys(inventory).length === 0) {
+            list.innerHTML = '<em style="opacity:0.5;font-size:13px;">Nothing yet...</em>';
+            return;
+        }
+        let html = '';
+        for (const [name, count] of Object.entries(inventory)) {
+            const ft = FISH_TYPES.find(f => f.name === name);
+            html += `<div class="inv-item">${ft ? ft.emoji : ''} ${name} x${count}</div>`;
+        }
+        list.innerHTML = html;
+    }
+
+    // ── Input ──
+    canvas.addEventListener('click', (e) => {
+        const x = e.clientX;
+        const y = e.clientY;
+
+        switch (state) {
+            case 'idle':
+                startCast(x, y);
+                break;
+            case 'bite':
+                startReel();
+                break;
+            case 'reeling':
+                reelProgress += 0.08 + Math.random() * 0.04;
+                addSplash(hookX, canvas.height * WATER_LINE_RATIO, 2);
+                if (reelProgress >= 1) {
+                    completeCatch();
+                }
+                break;
+        }
+    });
+
+    // ── Main loop ──
+    let lastTime = 0;
+
+    function update(dt) {
+        lineWave += dt * 1.5;
+        bobTimer += dt;
+
+        // Clouds
+        for (const c of clouds) {
+            c.x += c.speed * dt * 60;
+            if (c.x > canvas.width + c.w) c.x = -c.w;
+        }
+
+        // Fish
+        const waterTop = canvas.height * WATER_LINE_RATIO;
+        for (const f of fishInWater) {
+            f.x += f.dir * f.speed * dt * 60;
+            f.wobble += f.wobbleSpeed * dt;
+
+            // Respawn if out of bounds
+            if ((f.dir > 0 && f.x > canvas.width + f.type.size * 3) ||
+                (f.dir < 0 && f.x < -f.type.size * 3)) {
+                Object.assign(f, spawnFish());
+            }
+        }
+
+        // Keep fish population up
+        const targetFish = 10 + level * 2;
+        while (fishInWater.length < targetFish) {
+            fishInWater.push(spawnFish());
+        }
+
+        // Bubbles
+        if (Math.random() < 0.05) {
+            bubbles.push({
+                x: Math.random() * canvas.width,
+                y: canvas.height - 10,
+                size: 1 + Math.random() * 3,
+                speed: 0.5 + Math.random() * 1,
+            });
+        }
+        for (let i = bubbles.length - 1; i >= 0; i--) {
+            bubbles[i].y -= bubbles[i].speed * dt * 60;
+            bubbles[i].x += Math.sin(bubbles[i].y * 0.02) * 0.3;
+            if (bubbles[i].y < waterTop) bubbles.splice(i, 1);
+        }
+
+        // Particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.x += p.vx * dt * 60;
+            p.y += p.vy * dt * 60;
+            p.vy += 0.15 * dt * 60;
+            p.life -= dt;
+            p.opacity = Math.max(0, p.life);
+            if (p.life <= 0) particles.splice(i, 1);
+        }
+
+        // Ripples
+        for (let i = ripples.length - 1; i >= 0; i--) {
+            const r = ripples[i];
+            r.radius += 30 * dt;
+            r.opacity -= 0.8 * dt;
+            if (r.opacity <= 0) ripples.splice(i, 1);
+        }
+
+        // State-specific updates
+        switch (state) {
+            case 'casting': {
+                const dx = castX - hookX;
+                const dy = castY - hookY;
+                const dist = Math.hypot(dx, dy);
+                if (dist < 10) {
+                    hookX = castX;
+                    hookY = canvas.height * WATER_LINE_RATIO;
+                    state = 'waiting';
+                    biteTimer = 2 + Math.random() * 4;
+                    addSplash(hookX, hookY, 10);
+                    document.getElementById('state-display').textContent = 'Waiting for a bite...';
+                    document.getElementById('state-display').style.color = '#8cf';
+                } else {
+                    const speed = 12;
+                    hookX += (dx / dist) * speed * dt * 60;
+                    hookY += (dy / dist) * speed * dt * 60;
+                }
+                break;
+            }
+            case 'waiting': {
+                hookY = hookTargetY + Math.sin(bobTimer * 2) * 3;
+                biteTimer -= dt;
+                if (biteTimer <= 0) {
+                    // Check if any fish is near the hook
+                    let nearFish = false;
+                    for (const f of fishInWater) {
+                        if (Math.hypot(f.x - hookX, f.y - hookY) < 100) {
+                            nearFish = true;
+                            break;
+                        }
+                    }
+                    if (nearFish || Math.random() < 0.3) {
+                        onBite();
+                    } else {
+                        biteTimer = 1 + Math.random() * 2;
+                    }
+                }
+                break;
+            }
+            case 'bite': {
+                hookY = hookTargetY + Math.sin(bobTimer * 12) * 8;
+                biteWindow -= dt;
+                if (biteWindow <= 0) {
+                    missedBite();
+                }
+                break;
+            }
+            case 'reeling': {
+                reelProgress -= 0.02 * dt * (1 + level * 0.1);
+                if (reelProgress < 0) {
+                    missedBite();
+                }
+                hookY = hookTargetY - reelProgress * (hookTargetY - canvas.height * WATER_LINE_RATIO);
+                break;
+            }
+            case 'caught': {
+                popupTimer -= dt;
+                if (popupTimer <= 0) {
+                    resetToIdle();
+                }
+                break;
+            }
+            case 'missed': {
+                missedTimer -= dt;
+                if (missedTimer <= 0) {
+                    resetToIdle();
+                }
+                break;
+            }
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawSky();
+        drawClouds();
+        drawWater();
+        drawBubbles();
+
+        // Draw fish under water
+        for (const f of fishInWater) {
+            drawFish(f);
+        }
+
+        drawDock();
+        drawFishingLine();
+        drawRipples();
+        drawParticles();
+        drawReelMeter();
+    }
+
+    function gameLoop(timestamp) {
+        const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+        lastTime = timestamp;
+
+        update(dt);
+        draw();
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    requestAnimationFrame((t) => {
+        lastTime = t;
+        gameLoop(t);
+    });
+    </script>
+</body>
+</html>
